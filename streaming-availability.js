@@ -260,6 +260,7 @@
     });
   }
 
+  window.FrameStreaming={getAvailability};
   injectStyles();
   decorateSwipeDeck();
   decorateWatchlist();
