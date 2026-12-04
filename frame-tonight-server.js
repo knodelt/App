@@ -35,11 +35,12 @@ async function getTmdb(path,secret,query={}){
   }finally{clearTimeout(timer);}
 }
 const validTime=n=>TONIGHT_LIMITS.has(n);
-function normalizedMovie(detail,original,maxMinutes){
+const timeWindowStart=limit=>limit>90?limit-29:0;
+function normalizedMovie(detail,original,maxMinutes,windowStart){
   const minutes=Number(detail?.runtime);
   const id=Number(detail?.id);
   if(!Number.isSafeInteger(id)||id<1||!Number.isInteger(minutes)||minutes<45||minutes>400)return null;
-  if(maxMinutes && minutes>maxMinutes)return null;
+  if((maxMinutes&&minutes>maxMinutes)||(windowStart&&minutes<windowStart))return null;
   const genreIds=Array.isArray(detail.genres)?detail.genres.map(x=>x.id):
     (Array.isArray(original.genre_ids)?original.genre_ids:[]);
   const tags=[...new Set(genreIds.map(id=>MOVIE_TAGS[id]).filter(Boolean))].slice(0,12);
@@ -62,13 +63,16 @@ export async function handleFrameTonight(request,env){
   const mood=url.searchParams.get('mood')||'any';
   const limit=Number(url.searchParams.get('minutes')||0);
   const page=Number(url.searchParams.get('page')||1);
+  const windowParam=url.searchParams.get('runtimeWindow');
+  const windowStart=windowParam==='1'?timeWindowStart(limit):0;
   if(!Object.prototype.hasOwnProperty.call(TONIGHT_GENRES,mood)
-      ||!validTime(limit)||!Number.isInteger(page)||page<1||page>4)
+      ||!validTime(limit)||!Number.isInteger(page)||page<1||page>4
+      ||(windowParam!==null&&(windowParam!=='1'||!windowStart||page!==1)))
     return reply({ok:false,error:'Ungültige Auswahl.'},400);
   // All input combinations are strictly allowlisted. The shared response is
   // publicly cacheable; no user preferences or history enter the backend.
   const cache=typeof caches!=='undefined'?caches.default:null;
-  const key=new Request('https://framingapp.de/api/tonight?v=2&mood='+mood+'&minutes='+limit+'&page='+page);
+  const key=new Request('https://framingapp.de/api/tonight?v=2&mood='+mood+'&minutes='+limit+'&page='+page+(windowStart?'&runtimeWindow=1':''));
   if(cache){
     const found=await cache.match(key).catch(()=>null);
     if(found){try{return reply({...await found.json(),cached:true});}catch{}}
@@ -78,7 +82,7 @@ export async function handleFrameTonight(request,env){
       language:'de-DE',region:'DE',page,include_adult:false,
       include_video:false,sort_by:'popularity.desc',
       'vote_count.gte':35,
-      'with_runtime.gte':60,
+      'with_runtime.gte':windowStart||60,
       ...(limit?{'with_runtime.lte':limit}:{}),
       ...(TONIGHT_GENRES[mood]?{with_genres:TONIGHT_GENRES[mood]}:{})
     };
@@ -92,11 +96,11 @@ export async function handleFrameTonight(request,env){
     const cards=[];
     for(let i=0;i<detailed.length;i++){
       if(detailed[i].status!=='fulfilled')continue;
-      const card=normalizedMovie(detailed[i].value,items[i],limit);
+      const card=normalizedMovie(detailed[i].value,items[i],limit,windowStart);
       if(card&&card.title&&card.tags.length)cards.push(card);
     }
     const payload={ok:true,source:'tmdb',mood,minutes:limit,page,
-      hasMore:page<Math.min(4,Number(discover.total_pages)||1),items:cards.slice(0,12),
+      hasMore:!windowStart&&page<Math.min(4,Number(discover.total_pages)||1),items:cards.slice(0,12),
       verifiedRuntimes:true};
     if(cache){
       const stored=new Response(JSON.stringify(payload),{
