@@ -34,17 +34,23 @@ const readableGenre=tag=>{
   return names[canon(tag)]||null;
 };
 const seed=s=>{let n=2166136261;for(const x of s){n^=x.charCodeAt(0);n=Math.imul(n,16777619)}return n>>>0};
-const blank=()=>({day:day(),mood:'any',limit:0,picks:[],excluded:[],cards:[],page:1,hasMore:false});
+const blank=(recent={})=>({day:day(),mood:'any',limit:0,picks:[],excluded:[],cards:[],page:1,hasMore:false,windowLoaded:false,recent});
 function read(){
   try{
     const x=JSON.parse(localStorage.getItem(KEY)||'null');
-    if(x?.day!==day()||!MOODS[x.mood]||!TIMES.has(x.limit))return blank();
+    const recent={};
+    for(const mood of Object.keys(MOODS))for(const limit of TIMES){
+      const key=mood+':'+limit, values=x?.recent?.[key];
+      if(Array.isArray(values))recent[key]=values.filter(v=>typeof v==='string'&&v.length<=190).slice(-72);
+    }
+    if(x?.day!==day()||!Object.hasOwn(MOODS,x.mood)||!TIMES.has(x.limit))return blank(recent);
     return {day:day(),mood:x.mood,limit:x.limit,
       picks:Array.isArray(x.picks)?x.picks.filter(a=>typeof a==='string').slice(0,3):[],
       excluded:Array.isArray(x.excluded)?x.excluded.filter(a=>typeof a==='string').slice(-80):[],
       // Keep verified movie runtimes across reloads and account cloud sync.
-      cards:Array.isArray(x.cards)?x.cards.slice(0,48).map(normalize).filter(Boolean):[],
-      page:Number.isInteger(x.page)&&x.page>=1&&x.page<=4?x.page:1,hasMore:x.hasMore===true};
+      cards:Array.isArray(x.cards)?x.cards.slice(0,60).map(normalize).filter(Boolean):[],
+      page:Number.isInteger(x.page)&&x.page>=1&&x.page<=4?x.page:1,
+      hasMore:x.hasMore===true,windowLoaded:x.windowLoaded===true,recent};
   }catch{return blank()}
 }
 let form=read(),ready=form.picks.length>0,current=[],remoteItems=[...form.cards];
@@ -178,15 +184,55 @@ function strongestAlternative(list,chosen,slot){
   if(slot===1)return list.find(film=>lead.minutes-film.minutes>=10)||list[0];
   return list.find(film=>film.category!=='Film'&&film.category!==lead.category)||list[0];
 }
-function pick(fresh=false){
+function pick(){
   const list=candidates(),lookup=new Map(list.map(x=>[x.id,x]));
-  const chosen=fresh?[]:form.picks.map(id=>lookup.get(id)).filter(Boolean);
+  const chosen=form.picks.map(id=>lookup.get(id)).filter(Boolean);
   while(chosen.length<3){
     const item=strongestAlternative(list.filter(x=>!chosen.some(y=>y.id===x.id)),chosen,chosen.length);
     if(!item)break;
     chosen.push(item);
   }
   current=chosen;form.picks=chosen.map(x=>x.id);return chosen;
+}
+const rotationKey=()=>form.mood+':'+form.limit;
+function movieKey(item){
+  const tmdbId=window.FrameStreaming?.resolveTmdbId?.(item)??item.tmdbId;
+  return tmdbId?'tmdb:'+tmdbId:canon(item.title)+'|'+item.year;
+}
+function remember(items){
+  const key=rotationKey(), added=items.map(movieKey);
+  if(!added.length)return;
+  form.recent[key]=[...(form.recent[key]||[]).filter(v=>!added.includes(v)),...new Set(added)].slice(-72);
+}
+function unseen(items){
+  const seen=new Set(form.recent[rotationKey()]||[]);
+  return items.filter(item=>!seen.has(movieKey(item)));
+}
+function freshBatch(previous){
+  const list=candidates(),last=new Set(previous.map(movieKey));
+  const alternatives=list.filter(item=>!last.has(movieKey(item)));
+  const fresh=unseen(alternatives),chosen=[];
+  const keep=items=>items.filter(item=>!chosen.some(x=>movieKey(x)===movieKey(item)));
+  while(chosen.length<3){
+    const newItems=keep(fresh),other=keep(alternatives),slot=chosen.length;
+    const pool=newItems.length?newItems:other.length?other:keep(list);
+    if(!pool.length)break;
+    const longer=slot===0&&other.find(item=>inTimeWindow(item,form.limit));
+    const better=slot===0&&newItems.find(item=>inTimeWindow(item,form.limit));
+    chosen.push(better||longer||strongestAlternative(pool,chosen,slot));
+  }
+  const changed=chosen.filter(item=>!last.has(movieKey(item))).length;
+  if(previous.length&&!changed&&previous.every(item=>list.some(x=>x.id===item.id))){
+    // No alternative: keep the exact order rather than pretending to reroll.
+    chosen.splice(0,chosen.length,...previous);
+  }
+  if(fresh.length<Math.min(3,alternatives.length))form.recent[rotationKey()]=[...last];
+  form.picks=chosen.map(x=>x.id);current=chosen;remember(chosen);
+  if(previous.length&&chosen.length){
+    replacementNote=changed===0?(lastError?'Weitere Filme konnten gerade nicht geladen werden. Deine Auswahl bleibt.':'Keine weiteren passenden Filme. Deine Auswahl bleibt.'):
+      changed===chosen.length?(changed===1?'Ein neuer Vorschlag.':changed+' neue Vorschläge.'):
+      changed===1?'Ein neuer Film. Die übrigen Vorschläge bleiben.':changed+' neue Filme. Ein Vorschlag bleibt.';
+  }
 }
 function roleLabel(item,i,lead){
   if(i===0)return 'Meine Wahl für heute';
@@ -274,6 +320,7 @@ async function replaceFilm(item,slot,trigger){
     if(stamp===requestId){
       replacing=false;
       if(next){
+        remember([item,next]);
         form.excluded=[...form.excluded,item.id].slice(-80);
         form.picks=current.map((film,i)=>i===slot?next.id:film.id);
         replacementNote='Neuer Vorschlag: '+next.title+'.';
@@ -291,7 +338,7 @@ function renderResults(){
     summary.textContent='Wähle eine Stimmung und die verfügbare Zeit.';
     return;
   }
-  const chosen=pick(false);
+  const chosen=pick();
   host.hidden=false;qs('frameTonightEmpty').hidden=true;
   summary.textContent=replacementNote||(chosen.length===3?'Deine Auswahl für heute.':
     chosen.length===1?'Ein Film passt zu deiner Auswahl.':
@@ -362,7 +409,7 @@ function resetChoice(){
   requestId++;working=false;replacing=false;replacementNote='';
   qs('frameTonightGo').disabled=false;
   form.picks=[];form.excluded=[];form.cards=[];remoteItems=[];
-  form.page=1;form.hasMore=false;ready=false;lastError='';
+  form.page=1;form.hasMore=false;form.windowLoaded=false;ready=false;lastError='';
   savePref();renderInputs();renderResults();
 }
 // The standard Discover feed has ratings but no runtime. Ask the Worker for
@@ -382,32 +429,35 @@ async function fetchVerifiedMovies(page=1,replace=true,windowOnly=false){
   remoteItems=(replace?[]:remoteItems).concat(incoming).filter(item=>{
     if(seen.has(item.id))return false;
     seen.add(item.id);return true;
-  }).slice(0,48);
+  }).slice(0,60);
   if(!windowOnly){
     form.hasMore=!!data.hasMore;
     form.page=page;
-  }
+  }else form.windowLoaded=true;
   form.cards=remoteItems;
   return true;
 }
 async function generate(){
+  const previous=ready?[...current]:[];
+  remember(previous);
   replacing=false;replacementNote='';
   const stamp=++requestId;
   const button=qs('frameTonightGo');
-  working=true;button.disabled=true;button.textContent='Prüfe Filmlängen …';
-  qs('frameTonightSummary').textContent='Suche Filme mit bestätigter Laufzeit.';
+  working=true;button.disabled=true;button.textContent='Suche passende Filme …';
+  qs('frameTonightSummary').textContent=previous.length?'Suche andere Filme mit denselben Vorgaben.':'Suche Filme mit bestätigter Laufzeit.';
   lastError='';
   try{
-    await fetchVerifiedMovies(1,true);
+    if(!previous.length||!remoteItems.length)await fetchVerifiedMovies(1,true);
     if(stamp!==requestId)return;
-    // If the first page was sparse, add a second page, but never request
-    // unbounded pages or silently relax the actual runtime limit.
-    if(form.hasMore&&candidates().length<3)await fetchVerifiedMovies(2,false);
-    if(stamp!==requestId)return;
-    // The usual search is ranked by popularity and sometimes returns only
-    // short films for every limit. Ask for the new window only when needed.
-    if(timeWindowStart(form.limit)&&!candidates().some(item=>inTimeWindow(item,form.limit))){
+    const fitsWindow=item=>inTimeWindow(item,form.limit);
+    if(timeWindowStart(form.limit)&&!form.windowLoaded&&!unseen(candidates()).some(fitsWindow)){
       await fetchVerifiedMovies(1,false,true);
+    }
+    if(stamp!==requestId)return;
+    // Keep paging bounded, and reuse data already fetched for this selection.
+    for(let i=0;i<(previous.length?2:1)&&form.hasMore&&form.page<4&&unseen(candidates()).length<3;i++){
+      await fetchVerifiedMovies(form.page+1,false);
+      if(stamp!==requestId)return;
     }
   }catch(error){
     if(stamp!==requestId)return;
@@ -416,7 +466,7 @@ async function generate(){
   }finally{
     if(stamp===requestId){
       working=false;button.disabled=false;
-      ready=true;form.picks=[];pick(true);savePref();
+      ready=true;freshBatch(previous);savePref();
       renderInputs();renderResults();
       qs('frameTonightSummary').scrollIntoView({
         block:window.matchMedia('(max-width: 760px)').matches?'start':'nearest',
@@ -433,13 +483,16 @@ qs('frameTonightGo')?.addEventListener('click',generate);
 qs('frameTonightMoods')?.addEventListener('click',event=>{
   const button=event.target.closest('[data-tonight-mood]');
   if(!button||!MOODS[button.dataset.tonightMood])return;
+  if(form.mood===button.dataset.tonightMood)return;
+  if(ready)remember(current);
   form.mood=button.dataset.tonightMood;resetChoice();
 });
 qs('frameTonightTimes')?.addEventListener('click',event=>{
   const button=event.target.closest('[data-tonight-minutes]');
   if(!button)return;
   const minutes=Number(button.dataset.tonightMinutes);
-  if(!TIMES.has(minutes))return;
+  if(!TIMES.has(minutes)||form.limit===minutes)return;
+  if(ready)remember(current);
   form.limit=minutes;resetChoice();
 });
 document.addEventListener('frame:view-changed',event=>{
