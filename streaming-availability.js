@@ -1,6 +1,23 @@
 (() => {
   const availabilityCache = new Map();
   const inFlight = new Map();
+  // Older cards and saved snapshots keep their FRAME IDs. Resolve only known
+  // built-in movies; don't guess matches by title or rewrite saved state.
+  const legacyMovieTmdbIds = new Map([
+    ['dune2', 693134],
+    ['menu', 593643],
+    ['oppenheimer', 872585],
+    ['hereditary', 493922],
+    ['parasite', 496243]
+  ]);
+
+  function resolveTmdbId(item) {
+    if (!item || !['movie','series'].includes(item.type)) return null;
+    const direct = Number(item.tmdbId);
+    if (Number.isSafeInteger(direct) && direct > 0) return direct;
+    if (item.type !== 'movie') return null;
+    return legacyMovieTmdbIds.get(item.id) ?? null;
+  }
 
   function injectStyles() {
     if (document.querySelector('#frameStreamingStyles')) return;
@@ -102,27 +119,27 @@
   }
 
   function itemFromDataset(node) {
-    const tmdbId = Number(node?.dataset?.tmdbId);
-    const type = node?.dataset?.mediaType;
-    if (!Number.isFinite(tmdbId) || tmdbId < 1 || !['movie','series'].includes(type)) return null;
-    return { tmdbId, type };
+    const id = node?.dataset?.id;
+    const type = node?.dataset?.mediaType || (legacyMovieTmdbIds.has(id) ? 'movie' : null);
+    const item = { id, type, tmdbId: node?.dataset?.tmdbId };
+    return resolveTmdbId(item) ? item : null;
   }
 
   function cacheKey(item) {
-    return item?.tmdbId && (item.type === 'movie' || item.type === 'series')
-      ? `${item.type}:${item.tmdbId}`
-      : null;
+    const id = resolveTmdbId(item);
+    return id ? `${item.type}:${id}` : null;
   }
 
   async function getAvailability(item) {
-    const key = cacheKey(item);
-    if (!key) return null;
+    const tmdbId = resolveTmdbId(item);
+    if (!tmdbId) return null;
+    const key = `${item.type}:${tmdbId}`;
     if (availabilityCache.has(key)) return availabilityCache.get(key);
     if (inFlight.has(key)) return inFlight.get(key);
 
     const promise = (async () => {
       try {
-        const response = await fetch(`/api/availability?type=${encodeURIComponent(item.type)}&id=${encodeURIComponent(item.tmdbId)}`, {
+        const response = await fetch(`/api/availability?type=${encodeURIComponent(item.type)}&id=${encodeURIComponent(tmdbId)}`, {
           headers:{ accept:'application/json' }
         });
         const data = await response.json().catch(() => ({}));
@@ -182,7 +199,11 @@
   }
 
   function watchlistItems() {
-    try { return state.saved.map(id => catalog.find(item => item.id === id)).filter(Boolean); }
+    try {
+      return state.saved.map(id => typeof getWatchlistItem==='function'
+        ? getWatchlistItem(id)
+        : catalog.find(item => item.id===id) || state.savedItems?.[id]).filter(Boolean);
+    }
     catch { return []; }
   }
 
@@ -217,7 +238,7 @@
     const items = watchlistItems();
     cards.forEach((card,index) => {
       const item = items[index];
-      if (!item || !['movie','series'].includes(item.type) || !item.tmdbId) return;
+      if (!resolveTmdbId(item)) return;
       const copy = card.querySelector('.mini-copy');
       if (!copy) return;
       const key = cacheKey(item);
@@ -260,7 +281,7 @@
     });
   }
 
-  window.FrameStreaming={getAvailability};
+  window.FrameStreaming={getAvailability,resolveTmdbId};
   injectStyles();
   decorateSwipeDeck();
   decorateWatchlist();
