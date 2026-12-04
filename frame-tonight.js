@@ -197,10 +197,12 @@ function roleLabel(item,i,lead){
 function addStreaming(host,item){
   const row=node('div','tonight-streaming');
   const label=node('span','tonight-streaming-label','Streaming · DE');
-  const offers=node('span','tonight-streaming-offers',item.tmdbId?'Verfügbarkeit wird geprüft …':'Streaming nicht bestätigt');
+  const streaming=window.FrameStreaming;
+  const tmdbId=streaming?.resolveTmdbId?.(item)??item.tmdbId;
+  const offers=node('span','tonight-streaming-offers',tmdbId?'Verfügbarkeit wird geprüft …':'Streaming nicht bestätigt');
   row.append(label,offers);host.append(row);
-  if(!item.tmdbId)return;
-  Promise.resolve(window.FrameStreaming?.getAvailability?.(item)).then(data=>{
+  if(!tmdbId)return;
+  Promise.resolve(streaming?.getAvailability?.({...item,tmdbId})).then(data=>{
     if(!row.isConnected)return;
     const valid=Array.isArray(data?.offers)?data.offers.filter(offer=>offer?.provider&&offer?.label):[];
     if(!valid.length){
