@@ -558,7 +558,7 @@
     clearConnection();
     connectionBadge('connecting');
     connectSocket();
-    pollTimer=setInterval(refreshState,8000);
+    pollTimer=setInterval(refreshState,15000);
   }
   function openExisting() {
     session=getStoredSession();
